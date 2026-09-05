@@ -1,8 +1,28 @@
 import * as os from 'os';
 import * as path from 'path';
-import { ChildProcess, spawn } from 'child_process';
+import { ChildProcess, execFile, spawn } from 'child_process';
 import Ajv2020, { ErrorObject, ValidateFunction } from 'ajv/dist/2020';
 import * as vscode from 'vscode';
+import { openTestResult, TestHistoryTreeProvider } from './test-history-view';
+import {
+  appletreeSchemaVersion,
+  type CatalogProjectInput,
+  type CatalogError,
+  CentralTestStore,
+  createTestCatalog,
+  createTestRunId,
+  defaultOutputLimitBytes,
+  type SchemaValidator,
+  sha256Bytes,
+  type TestCatalog,
+  type TestHistoryExport,
+  type TestHistoryFilter,
+  type TestResultDraft,
+  type TestResultEnvelope,
+  type TestResultState,
+  type TestStoreValidators,
+  workspaceIdForUri,
+} from './test-store';
 
 const taskType = 'minecraft-project';
 const source = 'Appletree Minecraft Tools';
@@ -35,6 +55,7 @@ interface ProjectCommand {
 interface ProjectTest extends ProjectCommand {
   id: string;
   description?: string;
+  storeOutput?: boolean;
 }
 
 interface EvidenceConfiguration {
@@ -67,6 +88,8 @@ interface DeployTarget {
 }
 
 interface ProjectProfile {
+  schemaVersion: 1;
+  projectId: string;
   name: string;
   adapter: string;
   platforms?: NodeJS.Platform[];
@@ -84,6 +107,8 @@ interface LoadedProject {
   folder: vscode.WorkspaceFolder;
   profileUri: vscode.Uri;
   profile: ProjectProfile;
+  workspaceId: string;
+  profileSha256: string;
   properties: Map<string, string>;
 }
 
@@ -236,6 +261,9 @@ class ProjectService implements vscode.Disposable {
   readonly onDidChange = this.changeEmitter.event;
 
   private cachedProjects: LoadedProject[] | undefined;
+  private cachedLoadErrors: CatalogError[] = [];
+  private loadingProjects: Promise<LoadedProject[]> | undefined;
+  private generation = 0;
   private watchers: vscode.FileSystemWatcher[] = [];
 
   constructor(private readonly validateProfile: ProfileValidator) {
@@ -250,7 +278,10 @@ class ProjectService implements vscode.Disposable {
   }
 
   refresh(): void {
+    this.generation += 1;
     this.cachedProjects = undefined;
+    this.cachedLoadErrors = [];
+    this.loadingProjects = undefined;
     this.resetWatcher();
     this.changeEmitter.fire();
   }
@@ -263,33 +294,78 @@ class ProjectService implements vscode.Disposable {
       return this.cachedProjects;
     }
 
-    const projects: LoadedProject[] = [];
-    for (const folder of vscode.workspace.workspaceFolders ?? []) {
-      const project = await this.loadProject(folder);
-      if (project) {
-        projects.push(project);
+    if (this.loadingProjects) {
+      return this.loadingProjects;
+    }
+
+    const generation = this.generation;
+    const loading = this.loadProjects(generation);
+    this.loadingProjects = loading;
+    try {
+      return await loading;
+    } finally {
+      if (this.loadingProjects === loading) {
+        this.loadingProjects = undefined;
       }
     }
-    this.cachedProjects = projects;
+  }
+
+  private async loadProjects(generation: number): Promise<LoadedProject[]> {
+    const projects: LoadedProject[] = [];
+    const loadErrors: CatalogError[] = [];
+    for (const folder of vscode.workspace.workspaceFolders ?? []) {
+      try {
+        const project = await this.loadProject(folder);
+        if (project) {
+          projects.push(project);
+        }
+      } catch (error) {
+        const message = messageOf(error);
+        loadErrors.push({
+          workspaceId: workspaceIdForUri(folder.uri.toString()),
+          workspaceName: folder.name,
+          state: message.includes('schema validation failed')
+            ? 'invalid'
+            : 'error',
+          message: message.slice(-16384),
+        });
+      }
+    }
+    if (this.generation === generation) {
+      this.cachedProjects = projects;
+      this.cachedLoadErrors = loadErrors;
+    }
     return projects;
   }
 
-  async getProject(folderUri?: vscode.Uri | string): Promise<LoadedProject | undefined> {
+  async getLoadErrors(): Promise<readonly CatalogError[]> {
+    await this.getProjects();
+    return this.cachedLoadErrors;
+  }
+
+  async getProject(
+    folderUri?: vscode.Uri | string
+  ): Promise<LoadedProject | undefined> {
     const projects = await this.getProjects();
     if (folderUri === undefined) {
       return projects.length === 1 ? projects[0] : undefined;
     }
-    const key = typeof folderUri === 'string' ? folderUri : folderUri.toString();
+    const key =
+      typeof folderUri === 'string' ? folderUri : folderUri.toString();
     return projects.find((project) => project.folder.uri.toString() === key);
   }
 
-  async requireProject(folderUri?: vscode.Uri | string): Promise<LoadedProject> {
+  async requireProject(
+    folderUri?: vscode.Uri | string
+  ): Promise<LoadedProject> {
     if (folderUri !== undefined) {
       const project = await this.getProject(folderUri);
       if (project) {
         return project;
       }
-      throw new Error('The selected workspace folder has no valid Minecraft project profile.');
+      throw new Error(
+        'The selected workspace folder has no valid Minecraft project profile.'
+      );
     }
 
     const projects = await this.getProjects();
@@ -297,7 +373,9 @@ class ProjectService implements vscode.Disposable {
       return projects[0];
     }
     if (!projects.length) {
-      throw new Error('No minecraft-project.json profile was found in the workspace.');
+      throw new Error(
+        'No minecraft-project.json profile was found in the workspace.'
+      );
     }
     const selected = await vscode.window.showQuickPick(
       projects.map((project) => ({
@@ -313,7 +391,9 @@ class ProjectService implements vscode.Disposable {
     return selected.project;
   }
 
-  private async loadProject(folder: vscode.WorkspaceFolder): Promise<LoadedProject | undefined> {
+  private async loadProject(
+    folder: vscode.WorkspaceFolder
+  ): Promise<LoadedProject | undefined> {
     const profileFile = vscode.workspace
       .getConfiguration('minecraftProjectDeploy', folder.uri)
       .get<string>('profileFile', 'minecraft-project.json');
@@ -321,11 +401,14 @@ class ProjectService implements vscode.Disposable {
 
     try {
       const raw = await vscode.workspace.fs.readFile(profileUri);
-      const profile = this.validateProfile(JSON.parse(new TextDecoder().decode(raw)));
+      const profileText = new TextDecoder().decode(raw);
+      const profile = this.validateProfile(JSON.parse(profileText));
       return {
         folder,
         profileUri,
         profile,
+        workspaceId: workspaceIdForUri(folder.uri.toString()),
+        profileSha256: sha256Bytes(raw),
         properties: await readProperties(
           vscode.Uri.joinPath(folder.uri, 'gradle.properties')
         ),
@@ -418,7 +501,24 @@ class ProjectTreeProvider
     if (element) {
       return element.children;
     }
-    return Promise.all((await this.projects.getProjects()).map((project) => this.projectNode(project)));
+    const nodes = await Promise.all(
+      (await this.projects.getProjects()).map((project) =>
+        this.projectNode(project)
+      )
+    );
+    nodes.push(
+      ...(await this.projects.getLoadErrors()).map(
+        (error) =>
+          new ProjectNode(
+            error.workspaceName,
+            error.state,
+            'error',
+            undefined,
+            [new ProjectNode('Profile error', error.message, 'error')]
+          )
+      )
+    );
+    return nodes;
   }
 
   private async projectNode(project: LoadedProject): Promise<ProjectNode> {
@@ -552,21 +652,23 @@ class ActionsTreeProvider
         )
       );
     }
-    nodes.push(...Object.entries(project.profile.commands).map(
-      ([operation, command]) =>
-        new ProjectNode(
-          command.label,
-          command.args?.some((argument) => argument.includes('${world}'))
-            ? this.worldSelections.get(project) || 'world required'
-            : undefined,
-          command.icon ?? standardOperationIcons[operation] ?? 'run',
-          {
-            command: 'minecraftProjectDeploy.runOperation',
-            title: command.label,
-            arguments: [project.folder.uri.toString(), operation],
-          }
-        )
-    ));
+    nodes.push(
+      ...Object.entries(project.profile.commands).map(
+        ([operation, command]) =>
+          new ProjectNode(
+            command.label,
+            command.args?.some((argument) => argument.includes('${world}'))
+              ? this.worldSelections.get(project) || 'world required'
+              : undefined,
+            command.icon ?? standardOperationIcons[operation] ?? 'run',
+            {
+              command: 'minecraftProjectDeploy.runOperation',
+              title: command.label,
+              arguments: [project.folder.uri.toString(), operation],
+            }
+          )
+      )
+    );
 
     if (project.profile.deployTargets?.length) {
       nodes.push(
@@ -625,7 +727,9 @@ class EvidenceTreeProvider
     return roots;
   }
 
-  private async projectNode(project: LoadedProject): Promise<ProjectNode | undefined> {
+  private async projectNode(
+    project: LoadedProject
+  ): Promise<ProjectNode | undefined> {
     const evidence = project.profile.evidence;
     if (!evidence) {
       return undefined;
@@ -635,7 +739,9 @@ class EvidenceTreeProvider
       const log = vscode.Uri.joinPath(project.folder.uri, evidence.latestLog);
       let description = 'not found';
       try {
-        description = formatModifiedTime((await vscode.workspace.fs.stat(log)).mtime);
+        description = formatModifiedTime(
+          (await vscode.workspace.fs.stat(log)).mtime
+        );
       } catch (error) {
         if (!isFileNotFound(error)) {
           throw error;
@@ -771,10 +877,23 @@ class MinecraftTestProvider implements vscode.Disposable {
   );
   private readonly projectChanged: vscode.Disposable;
   private readonly testsByItem = new WeakMap<vscode.TestItem, ProjectTest>();
+  private readonly testItems = new Map<
+    string,
+    {
+      item: vscode.TestItem;
+      projectId: string;
+      workspaceId: string;
+      testId: string;
+      projectName: string;
+      testLabel: string;
+    }
+  >();
 
   constructor(
     private readonly projects: ProjectService,
-    private readonly operationLocks: OperationLocks
+    private readonly operationLocks: OperationLocks,
+    private readonly testStore: CentralTestStore,
+    private readonly historyChanged: () => void
   ) {
     this.controller.resolveHandler = async () => this.refresh();
     this.controller.refreshHandler = async () => this.refresh();
@@ -797,6 +916,7 @@ class MinecraftTestProvider implements vscode.Disposable {
 
   private async refresh(): Promise<void> {
     this.controller.items.replace([]);
+    this.testItems.clear();
     if (!vscode.workspace.isTrusted) {
       return;
     }
@@ -817,21 +937,82 @@ class MinecraftTestProvider implements vscode.Disposable {
       }
 
       const projectItem = this.controller.createTestItem(
-        `project:${project.folder.uri.toString()}`,
+        `project:${project.profile.projectId}:${project.workspaceId}`,
         project.profile.name,
         project.folder.uri
       );
-      projectItem.description = `${project.folder.name} · ${project.profile.metadata?.loader ?? project.profile.adapter} ${propertyValue(project, project.profile.metadata?.minecraftVersionProperty) ?? ''}`.trim();
+      projectItem.description =
+        `${project.folder.name} · ${project.profile.metadata?.loader ?? project.profile.adapter} ${propertyValue(project, project.profile.metadata?.minecraftVersionProperty) ?? ''}`.trim();
       for (const definition of project.profile.tests) {
         const item = this.controller.createTestItem(
-          `${projectItem.id}:${definition.id}`,
+          `${projectItem.id}:test:${definition.id}`,
           definition.label,
           project.folder.uri
         );
         projectItem.children.add(item);
         this.testsByItem.set(item, definition);
+        this.testItems.set(
+          testIdentityKey(
+            project.profile.projectId,
+            project.workspaceId,
+            definition.id
+          ),
+          {
+            item,
+            projectId: project.profile.projectId,
+            workspaceId: project.workspaceId,
+            testId: definition.id,
+            projectName: project.profile.name,
+            testLabel: definition.label,
+          }
+        );
       }
       this.controller.items.add(projectItem);
+    }
+    await this.trySynchronizeCatalog(projects);
+  }
+
+  async runTest(
+    projectId?: string,
+    workspaceId?: string,
+    testId?: string
+  ): Promise<void> {
+    await this.refresh();
+    const hasIdentity =
+      projectId !== undefined || workspaceId !== undefined || testId !== undefined;
+    let selected;
+    if (hasIdentity) {
+      if (!projectId || !workspaceId || !testId) {
+        throw new Error('A complete projectId, workspaceId, and testId is required.');
+      }
+      selected = this.testItems.get(
+        testIdentityKey(projectId, workspaceId, testId)
+      );
+      if (!selected) {
+        throw new Error('The requested Appletree test identity was not found.');
+      }
+    } else {
+      const choice = await vscode.window.showQuickPick(
+        [...this.testItems.values()].map((candidate) => ({
+          label: candidate.testLabel,
+          description: `${candidate.projectName} · ${candidate.testId}`,
+          candidate,
+        })),
+        { placeHolder: 'Choose a project test', ignoreFocusOut: true }
+      );
+      selected = choice?.candidate;
+    }
+    if (!selected) {
+      return;
+    }
+    const cancellation = new vscode.CancellationTokenSource();
+    try {
+      await this.run(
+        new vscode.TestRunRequest([selected.item]),
+        cancellation.token
+      );
+    } finally {
+      cancellation.dispose();
     }
   }
 
@@ -850,6 +1031,7 @@ class MinecraftTestProvider implements vscode.Disposable {
       if (!selected.length) {
         return;
       }
+      await this.trySynchronizeCatalog(await this.projects.getProjects());
 
       for (const item of selected) {
         if (token.isCancellationRequested) {
@@ -863,7 +1045,9 @@ class MinecraftTestProvider implements vscode.Disposable {
         try {
           const folder = vscode.workspace.getWorkspaceFolder(item.uri!);
           if (!folder) {
-            throw new Error('The test project workspace folder is unavailable.');
+            throw new Error(
+              'The test project workspace folder is unavailable.'
+            );
           }
           const project = await this.projects.requireProject(folder.uri);
           requireCompatibleHost(project.profile);
@@ -893,7 +1077,16 @@ class MinecraftTestProvider implements vscode.Disposable {
     run: vscode.TestRun,
     token: vscode.CancellationToken
   ): Promise<void> {
-    const started = Date.now();
+    const startedAt = new Date();
+    const started = startedAt.getTime();
+    const sourceRevisionBefore = await readSourceRevision(
+      project.folder.uri.fsPath
+    );
+    const runId = createTestRunId(startedAt);
+    let state: TestResultState = 'error';
+    let exitCode: number | null = null;
+    let resultSignal: string | null = null;
+    let resultMessage: string | null = 'Test process did not report a result.';
     const variables = new Map<string, string>([
       ['workspaceFolder', project.folder.uri.fsPath],
       ['userHome', os.homedir()],
@@ -916,7 +1109,9 @@ class MinecraftTestProvider implements vscode.Disposable {
       definition.executable,
       ...args,
       cwd,
-      ...Object.values(env).filter((value): value is string => value !== undefined),
+      ...Object.values(env).filter(
+        (value): value is string => value !== undefined
+      ),
     ]);
     const releaseLocks = this.operationLocks.acquire(
       project.folder.uri.toString(),
@@ -926,6 +1121,11 @@ class MinecraftTestProvider implements vscode.Disposable {
     );
 
     run.started(item);
+    const invocation = `> ${formatProcessInvocation(definition.executable, args)}\n`;
+    let capturedOutput: Buffer = definition.storeOutput
+      ? Buffer.from(invocation, 'utf8')
+      : Buffer.alloc(0);
+    let capturedOutputTruncated = false;
     run.appendOutput(
       `\r\n> ${formatProcessInvocation(definition.executable, args)}\r\n`,
       undefined,
@@ -949,6 +1149,15 @@ class MinecraftTestProvider implements vscode.Disposable {
         });
         const append = (chunk: Buffer, isError: boolean) => {
           const text = chunk.toString();
+          if (definition.storeOutput) {
+            if (
+              capturedOutput.byteLength + chunk.byteLength >
+              defaultOutputLimitBytes
+            ) {
+              capturedOutputTruncated = true;
+            }
+            capturedOutput = appendBoundedOutput(capturedOutput, chunk);
+          }
           if (isError) {
             stderr = (stderr + text).slice(-8000);
           }
@@ -962,6 +1171,8 @@ class MinecraftTestProvider implements vscode.Disposable {
           }
           settled = true;
           cancellation.dispose();
+          state = 'error';
+          resultMessage = messageOf(error);
           run.errored(
             item,
             new vscode.TestMessage(messageOf(error)),
@@ -976,25 +1187,107 @@ class MinecraftTestProvider implements vscode.Disposable {
           settled = true;
           cancellation.dispose();
           const duration = Date.now() - started;
+          exitCode = code;
+          resultSignal = signal;
           if (cancelled || token.isCancellationRequested) {
+            state = 'cancelled';
+            resultMessage = 'Cancelled by the user.';
             run.skipped(item);
           } else if (code === 0) {
+            state = 'passed';
+            resultMessage = null;
             run.passed(item, duration);
           } else {
             const suffix = signal ? ` (signal ${signal})` : '';
             const detail = stderr.trim();
             const summary = `Exited with code ${code ?? 'unknown'}${suffix}.`;
+            state = 'failed';
+            resultMessage = summary;
             run.failed(
               item,
-              new vscode.TestMessage(detail ? `${summary}\n\n${detail}` : summary),
+              new vscode.TestMessage(
+                detail ? `${summary}\n\n${detail}` : summary
+              ),
               duration
             );
           }
           resolve();
         });
       });
+      const finishedAt = new Date();
+      const sourceRevisionAfter = await readSourceRevision(
+        project.folder.uri.fsPath
+      );
+      const result: TestResultDraft = {
+        schemaVersion: appletreeSchemaVersion,
+        runId,
+        projectId: project.profile.projectId,
+        workspaceId: project.workspaceId,
+        testId: definition.id,
+        state,
+        startedAt: startedAt.toISOString(),
+        finishedAt: finishedAt.toISOString(),
+        durationMillis: Math.max(0, finishedAt.getTime() - started),
+        sourceRevision:
+          sourceRevisionBefore !== null &&
+          sourceRevisionBefore === sourceRevisionAfter
+            ? sourceRevisionBefore
+            : null,
+        profileSha256: project.profileSha256,
+        exitCode,
+        signal: resultSignal,
+        message: resultMessage,
+      };
+      try {
+        await this.testStore.recordResult(
+          result,
+          capturedOutput.toString('utf8'),
+          capturedOutputTruncated
+        );
+        this.historyChanged();
+      } catch (error) {
+        const detail = `Appletree could not store test history: ${messageOf(error)}`;
+        run.appendOutput(`\r\n${detail}\r\n`, undefined, item);
+        void vscode.window.showWarningMessage(detail);
+      }
     } finally {
       releaseLocks();
+    }
+  }
+
+  private async trySynchronizeCatalog(
+    projects: readonly LoadedProject[]
+  ): Promise<void> {
+    try {
+      const sourceRevisions = await Promise.all(
+        projects.map((project) => readSourceRevision(project.folder.uri.fsPath))
+      );
+      const entries: CatalogProjectInput[] = projects.map((project, index) => ({
+        projectId: project.profile.projectId,
+        name: project.profile.name,
+        workspaceId: project.workspaceId,
+        workspaceName: project.folder.name,
+        profileSchemaVersion: project.profile.schemaVersion,
+        profileSha256: project.profileSha256,
+        sourceRevision: sourceRevisions[index] ?? null,
+        tests: (project.profile.tests ?? []).map((test) => ({
+          testId: test.id,
+          label: test.label,
+          ...(test.description ? { description: test.description } : {}),
+        })),
+      }));
+      await this.testStore.replaceCatalog(
+        createTestCatalog(
+          entries,
+          new Date(),
+          await this.projects.getLoadErrors()
+        )
+      );
+      this.historyChanged();
+    } catch (error) {
+      void vscode.window.showWarningMessage(
+        `Appletree could not refresh the central test catalog: ${messageOf(error)}`
+      );
     }
   }
 }
@@ -1032,7 +1325,17 @@ function collectRunnableTests(
   roots: vscode.TestItemCollection,
   definitions: WeakMap<vscode.TestItem, ProjectTest>
 ): vscode.TestItem[] {
-  return collectTestItems(request, roots).filter((item) => definitions.has(item));
+  return collectTestItems(request, roots).filter((item) =>
+    definitions.has(item)
+  );
+}
+
+function testIdentityKey(
+  projectId: string,
+  workspaceId: string,
+  testId: string
+): string {
+  return `${projectId}\0${workspaceId}\0${testId}`;
 }
 
 function collectTestItems(
@@ -1067,7 +1370,9 @@ export function formatProcessInvocation(
   args: readonly string[]
 ): string {
   return [executable, ...args]
-    .map((part) => (/^[A-Za-z0-9_./:=+-]+$/u.test(part) ? part : JSON.stringify(part)))
+    .map((part) =>
+      /^[A-Za-z0-9_./:=+-]+$/u.test(part) ? part : JSON.stringify(part)
+    )
     .join(' ');
 }
 
@@ -1083,21 +1388,44 @@ function formatModifiedTime(mtime: number): string {
   });
 }
 
-export async function activate(context: vscode.ExtensionContext): Promise<void> {
-  const profileValidator = await loadProfileValidator(context);
+export interface AppletreeApiV1 {
+  schemaVersion: 1;
+  queryTestHistory(filter?: TestHistoryFilter): Promise<TestHistoryExport>;
+}
+
+export async function activate(
+  context: vscode.ExtensionContext
+): Promise<AppletreeApiV1> {
+  const [profileValidator, testStoreValidators] = await Promise.all([
+    loadProfileValidator(context),
+    loadTestStoreValidators(context),
+  ]);
+  const testStore = new CentralTestStore(
+    path.join(context.globalStorageUri.fsPath, 'test-store', 'v1'),
+    testStoreValidators,
+    configuredHistoryRetention()
+  );
+  await testStore.initialize();
   const projects = new ProjectService(profileValidator);
   const operationLocks = new OperationLocks();
   const worldSelections = new WorldSelectionService(context.workspaceState);
   const projectTree = new ProjectTreeProvider(projects, worldSelections);
   const actionsTree = new ActionsTreeProvider(projects, worldSelections);
   const evidenceTree = new EvidenceTreeProvider(projects);
-  const testProvider = new MinecraftTestProvider(projects, operationLocks);
+  const historyTree = new TestHistoryTreeProvider(testStore);
+  const testProvider = new MinecraftTestProvider(
+    projects,
+    operationLocks,
+    testStore,
+    () => historyTree.refresh()
+  );
 
   context.subscriptions.push(
     projects,
     projectTree,
     actionsTree,
     evidenceTree,
+    historyTree,
     testProvider,
     vscode.window.registerTreeDataProvider(
       'minecraftProjectDeploy.project',
@@ -1111,6 +1439,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       'minecraftProjectDeploy.evidence',
       evidenceTree
     ),
+    vscode.window.registerTreeDataProvider(
+      'minecraftProjectDeploy.testHistory',
+      historyTree
+    ),
     vscode.tasks.registerTaskProvider(
       taskType,
       new MinecraftTaskProvider(projects, operationLocks, worldSelections)
@@ -1119,11 +1451,71 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       if (event.affectsConfiguration('minecraftProjectDeploy')) {
         projects.refresh();
       }
+      if (
+        event.affectsConfiguration(
+          'minecraftProjectDeploy.testHistoryLimit'
+        )
+      ) {
+        void testStore
+          .setRetainedRuns(configuredHistoryRetention())
+          .then(() => historyTree.refresh())
+          .catch((error) =>
+            vscode.window.showWarningMessage(
+              `Appletree could not apply test-history retention: ${messageOf(error)}`
+            )
+          );
+      }
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => projects.refresh()),
     vscode.workspace.onDidGrantWorkspaceTrust(() => projects.refresh()),
     vscode.commands.registerCommand('minecraftProjectDeploy.refresh', () =>
       projects.refresh()
+    ),
+    vscode.commands.registerCommand(
+      'minecraftProjectDeploy.refreshTestHistory',
+      () => {
+        projects.refresh();
+        historyTree.refresh();
+      }
+    ),
+    vscode.commands.registerCommand(
+      'minecraftProjectDeploy.openTestResult',
+      async (result: TestResultEnvelope) => openTestResult(result)
+    ),
+    vscode.commands.registerCommand(
+      'minecraftProjectDeploy.runProjectTest',
+      async (projectId?: string, workspaceId?: string, testId?: string) => {
+        await showError(() =>
+          testProvider.runTest(projectId, workspaceId, testId)
+        );
+      }
+    ),
+    vscode.commands.registerCommand(
+      'minecraftProjectDeploy.exportTestHistory',
+      async () => {
+        await showError(async () => {
+          const destination = await vscode.window.showSaveDialog({
+            defaultUri: vscode.Uri.file(
+              path.join(
+                os.homedir(),
+                `appletree-test-history-${new Date().toISOString().slice(0, 10)}.json`
+              )
+            ),
+            filters: { JSON: ['json'] },
+            saveLabel: 'Export Test History',
+          });
+          if (!destination) {
+            return;
+          }
+          if (destination.scheme !== 'file') {
+            throw new Error('Test history can only be exported to a local file.');
+          }
+          await testStore.exportHistory(destination.fsPath);
+          void vscode.window.showInformationMessage(
+            `Exported Appletree test history to ${destination.fsPath}`
+          );
+        });
+      }
     ),
     vscode.commands.registerCommand(
       'minecraftProjectDeploy.openProfile',
@@ -1277,7 +1669,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           const project = await projects.requireProject(projectFolder);
           const relative = project.profile.evidence?.latestLog;
           if (!relative) {
-            throw new Error('The project profile does not define a latest log.');
+            throw new Error(
+              'The project profile does not define a latest log.'
+            );
           }
           const uri = vscode.Uri.joinPath(project.folder.uri, relative);
           await vscode.window.showTextDocument(uri, { preview: false });
@@ -1291,7 +1685,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           const project = await projects.requireProject(projectFolder);
           const pattern = project.profile.evidence?.crashReportsGlob;
           if (!pattern) {
-            throw new Error('The project profile does not define crash reports.');
+            throw new Error(
+              'The project profile does not define crash reports.'
+            );
           }
           const crash = await findNewestFile(project.folder, pattern);
           if (!crash) {
@@ -1313,12 +1709,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           const screenshot = await findNewestFile(project.folder, pattern);
           const target = screenshot
             ? vscode.Uri.file(path.dirname(screenshot.fsPath))
-            : vscode.Uri.file(path.dirname(vscode.Uri.joinPath(project.folder.uri, pattern).fsPath));
+            : vscode.Uri.file(
+                path.dirname(
+                  vscode.Uri.joinPath(project.folder.uri, pattern).fsPath
+                )
+              );
           await vscode.commands.executeCommand('revealFileInOS', target);
         });
       }
     )
   );
+  return Object.freeze({
+    schemaVersion: appletreeSchemaVersion,
+    queryTestHistory: (filter?: TestHistoryFilter) =>
+      testStore.queryHistory(filter),
+  });
 }
 
 function registerOperationCommand(
@@ -1328,26 +1733,29 @@ function registerOperationCommand(
   operationLocks: OperationLocks,
   worldSelections: WorldSelectionService
 ): vscode.Disposable {
-  return vscode.commands.registerCommand(commandId, async (projectFolder?: string) => {
-    await showError(async () => {
-      requireTrust();
-      const project = await projects.requireProject(projectFolder);
-      requireCompatibleHost(project.profile);
-      const task = await createTask(
-        project,
-        operation,
-        true,
-        operationLocks,
-        worldSelections
-      );
-      if (!task) {
-        throw new Error(
-          `The project profile does not define a ${operation} command.`
+  return vscode.commands.registerCommand(
+    commandId,
+    async (projectFolder?: string) => {
+      await showError(async () => {
+        requireTrust();
+        const project = await projects.requireProject(projectFolder);
+        requireCompatibleHost(project.profile);
+        const task = await createTask(
+          project,
+          operation,
+          true,
+          operationLocks,
+          worldSelections
         );
-      }
-      await vscode.tasks.executeTask(task);
-    });
-  });
+        if (!task) {
+          throw new Error(
+            `The project profile does not define a ${operation} command.`
+          );
+        }
+        await vscode.tasks.executeTask(task);
+      });
+    }
+  );
 }
 
 async function createTask(
@@ -1362,7 +1770,8 @@ async function createTask(
     return undefined;
   }
 
-  let world = worldSelections?.get(project) ?? project.profile.worlds?.default ?? '';
+  let world =
+    worldSelections?.get(project) ?? project.profile.worlds?.default ?? '';
   if (
     command.args?.some((argument) => argument.includes('${world}')) &&
     project.profile.worlds &&
@@ -1402,15 +1811,16 @@ async function createTask(
     projectFolder: project.folder.uri.toString(),
   };
   const execution = operationLocks
-    ? new vscode.CustomExecution(async () =>
-        new ProjectTaskTerminal(
-          project,
-          command,
-          args,
-          cwd,
-          { ...process.env, ...environment },
-          operationLocks
-        )
+    ? new vscode.CustomExecution(
+        async () =>
+          new ProjectTaskTerminal(
+            project,
+            command,
+            args,
+            cwd,
+            { ...process.env, ...environment },
+            operationLocks
+          )
       )
     : new vscode.ProcessExecution(command.executable, args, {
         cwd,
@@ -1430,10 +1840,9 @@ async function createTask(
       .get<boolean>('autoRevealOutput', true)
       ? vscode.TaskRevealKind.Always
       : vscode.TaskRevealKind.Silent,
-    panel:
-      command.longRunning
-        ? vscode.TaskPanelKind.Dedicated
-        : vscode.TaskPanelKind.Shared,
+    panel: command.longRunning
+      ? vscode.TaskPanelKind.Dedicated
+      : vscode.TaskPanelKind.Shared,
     clear: true,
   };
   if (operation === 'build') {
@@ -1721,21 +2130,69 @@ export function simpleGlob(pattern: string): RegExp {
 async function loadProfileValidator(
   context: vscode.ExtensionContext
 ): Promise<ProfileValidator> {
-  const schemaUri = vscode.Uri.joinPath(
-    context.extensionUri,
-    'schemas',
+  const schema = await loadBundledSchema(
+    context,
     'minecraft-project.schema.json'
   );
-  let schema: object;
+  return createProfileValidator(schema);
+}
+
+async function loadTestStoreValidators(
+  context: vscode.ExtensionContext
+): Promise<TestStoreValidators> {
+  const [catalogSchema, resultSchema, historySchema] = await Promise.all([
+    loadBundledSchema(context, 'test-catalog.schema.json'),
+    loadBundledSchema(context, 'test-result.schema.json'),
+    loadBundledSchema(context, 'test-history-export.schema.json'),
+  ]);
+  return {
+    catalog: createSchemaValidator<TestCatalog>(catalogSchema, [], 'catalog'),
+    result: createSchemaValidator<TestResultEnvelope>(
+      resultSchema,
+      [],
+      'test result'
+    ),
+    history: createSchemaValidator<TestHistoryExport>(
+      historySchema,
+      [catalogSchema, resultSchema],
+      'test history export'
+    ),
+  };
+}
+
+async function loadBundledSchema(
+  context: vscode.ExtensionContext,
+  name: string
+): Promise<object> {
+  const schemaUri = vscode.Uri.joinPath(context.extensionUri, 'schemas', name);
   try {
     const raw = await vscode.workspace.fs.readFile(schemaUri);
-    schema = JSON.parse(new TextDecoder().decode(raw)) as object;
+    return JSON.parse(new TextDecoder().decode(raw)) as object;
   } catch (error) {
     throw new Error(
-      `Unable to load the bundled Appletree project schema; the extension installation may be incomplete: ${messageOf(error)}`
+      `Unable to load bundled Appletree schema ${name}; the extension installation may be incomplete: ${messageOf(error)}`
     );
   }
-  return createProfileValidator(schema);
+}
+
+function createSchemaValidator<T>(
+  schema: object,
+  dependencies: readonly object[],
+  label: string
+): SchemaValidator<T> {
+  const ajv = new Ajv2020({ allErrors: true, strict: true });
+  for (const dependency of dependencies) {
+    ajv.addSchema(dependency);
+  }
+  const validate = ajv.compile(schema) as ValidateFunction<T>;
+  return (value: unknown): T => {
+    if (!validate(value)) {
+      throw new Error(
+        `${label} schema validation failed: ${formatSchemaErrors(validate.errors)}`
+      );
+    }
+    return value;
+  };
 }
 
 export function createProfileValidator(schema: object): ProfileValidator {
@@ -1743,7 +2200,9 @@ export function createProfileValidator(schema: object): ProfileValidator {
   const validate = ajv.compile(schema) as ValidateFunction<ProjectProfile>;
   return (value: unknown): ProjectProfile => {
     if (!validate(value)) {
-      throw new Error(`profile schema validation failed: ${formatSchemaErrors(validate.errors)}`);
+      throw new Error(
+        `profile schema validation failed: ${formatSchemaErrors(validate.errors)}`
+      );
     }
     const profile = value;
     assertUniqueIds(profile.tests ?? [], 'test');
@@ -1754,7 +2213,9 @@ export function createProfileValidator(schema: object): ProfileValidator {
 
 function formatSchemaErrors(errors: ErrorObject[] | null | undefined): string {
   return (errors ?? [])
-    .map((error) => `${error.instancePath || '/'} ${error.message ?? 'is invalid'}`)
+    .map(
+      (error) => `${error.instancePath || '/'} ${error.message ?? 'is invalid'}`
+    )
     .join('; ');
 }
 
@@ -1818,6 +2279,54 @@ async function showError(action: () => Promise<void>): Promise<void> {
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function appendBoundedOutput(current: Buffer, next: Buffer): Buffer {
+  if (next.byteLength >= defaultOutputLimitBytes) {
+    return next.subarray(next.byteLength - defaultOutputLimitBytes);
+  }
+  const combined = Buffer.concat([current, next]);
+  return combined.byteLength <= defaultOutputLimitBytes
+    ? combined
+    : combined.subarray(combined.byteLength - defaultOutputLimitBytes);
+}
+
+function configuredHistoryRetention(): number {
+  const configured = vscode.workspace
+    .getConfiguration('minecraftProjectDeploy')
+    .get<number>('testHistoryLimit', 200);
+  return Math.max(10, Math.min(1000, configured));
+}
+
+async function readSourceRevision(root: string): Promise<string | null> {
+  try {
+    const revision = await runGit(root, ['rev-parse', '--verify', 'HEAD']);
+    const changes = await runGit(root, [
+      'status',
+      '--porcelain',
+      '--untracked-files=normal',
+    ]);
+    return changes ? null : revision;
+  } catch {
+    return null;
+  }
+}
+
+function runGit(root: string, args: readonly string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      'git',
+      ['-C', root, ...args],
+      { encoding: 'utf8', timeout: 3000 },
+      (error, stdout) => {
+        if (error) {
+          reject(error);
+          return;
+        }
+        resolve(stdout.trim());
+      }
+    );
+  });
 }
 
 function isFileNotFound(error: unknown): boolean {

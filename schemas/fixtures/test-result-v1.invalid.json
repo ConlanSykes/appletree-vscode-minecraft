@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 2,
+  "runId": "invalid",
+  "projectId": "Fixture Project",
+  "workspaceId": "not-a-hash",
+  "testId": "unit",
+  "state": "success"
+}

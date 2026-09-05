@@ -5,14 +5,19 @@
   "description": "Project-local build, validation, launch, and deployment commands consumed by Appletree Minecraft Tools.",
   "type": "object",
   "additionalProperties": false,
-  "required": [
-    "name",
-    "adapter",
-    "commands"
-  ],
+  "required": ["schemaVersion", "projectId", "name", "adapter", "commands"],
   "properties": {
     "$schema": {
       "type": "string"
+    },
+    "schemaVersion": {
+      "const": 1,
+      "description": "Appletree project-profile schema version."
+    },
+    "projectId": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+      "description": "Stable project identity used to associate catalog entries, runs, and evidence."
     },
     "name": {
       "type": "string",
@@ -32,11 +37,7 @@
       "type": "array",
       "items": {
         "type": "string",
-        "enum": [
-          "darwin",
-          "linux",
-          "win32"
-        ]
+        "enum": ["darwin", "linux", "win32"]
       },
       "uniqueItems": true
     },
@@ -93,14 +94,7 @@
       "properties": {
         "loader": {
           "type": "string",
-          "enum": [
-            "fabric",
-            "forge",
-            "neoforge",
-            "quilt",
-            "vanilla",
-            "unknown"
-          ]
+          "enum": ["fabric", "forge", "neoforge", "quilt", "vanilla", "unknown"]
         },
         "minecraftVersionProperty": {
           "type": "string"
@@ -123,10 +117,7 @@
     "command": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "label",
-        "executable"
-      ],
+      "required": ["label", "executable"],
       "properties": {
         "label": {
           "type": "string",
@@ -173,11 +164,7 @@
     "test": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "id",
-        "label",
-        "executable"
-      ],
+      "required": ["id", "label", "executable"],
       "properties": {
         "id": {
           "type": "string",
@@ -189,6 +176,11 @@
         },
         "description": {
           "type": "string"
+        },
+        "storeOutput": {
+          "type": "boolean",
+          "default": false,
+          "description": "Persist bounded stdout/stderr as content-hashed run evidence. Enable only for output known not to contain secrets."
         },
         "executable": {
           "type": "string",
@@ -241,9 +233,7 @@
     "worlds": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "directory"
-      ],
+      "required": ["directory"],
       "properties": {
         "directory": {
           "type": "string",
@@ -259,12 +249,7 @@
     "deployTarget": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "id",
-        "label",
-        "type",
-        "destination"
-      ],
+      "required": ["id", "label", "type", "destination"],
       "properties": {
         "id": {
           "type": "string",
@@ -276,9 +261,7 @@
         },
         "type": {
           "type": "string",
-          "enum": [
-            "copy"
-          ]
+          "enum": ["copy"]
         },
         "destination": {
           "type": "string",

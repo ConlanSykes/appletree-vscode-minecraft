@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "projectId": "fixture-project",
+  "name": "Fixture Project",
+  "adapter": "script",
+  "commands": {
+    "test": {
+      "label": "Run tests",
+      "executable": "true"
+    }
+  },
+  "tests": [
+    {
+      "id": "unit",
+      "label": "Unit tests",
+      "executable": "true"
+    }
+  ]
+}

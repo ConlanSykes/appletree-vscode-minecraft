@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-09-04T12:00:00.000Z",
+  "projects": [
+    {
+      "projectId": "fixture-project",
+      "name": "Fixture Project",
+      "workspaceId": "1111111111111111111111111111111111111111111111111111111111111111",
+      "workspaceName": "Fixture",
+      "profileSchemaVersion": 1,
+      "profileSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "sourceRevision": "0123456789012345678901234567890123456789",
+      "tests": [
+        {
+          "testId": "unit",
+          "label": "Unit tests"
+        }
+      ]
+    }
+  ],
+  "errors": []
+}

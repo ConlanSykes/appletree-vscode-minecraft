@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-09-04T12:00:02.000Z",
+  "catalog": null,
+  "catalogError": null,
+  "runs": [
+    {
+      "valid": false,
+      "relativePath": "",
+      "error": ""
+    }
+  ]
+}

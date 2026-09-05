@@ -50,6 +50,24 @@
         "icon": "$(refresh)"
       },
       {
+        "command": "minecraftProjectDeploy.refreshTestHistory",
+        "title": "Refresh Test History",
+        "category": "Appletree Minecraft Tools",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "minecraftProjectDeploy.exportTestHistory",
+        "title": "Export Test History...",
+        "category": "Appletree Minecraft Tools",
+        "icon": "$(export)"
+      },
+      {
+        "command": "minecraftProjectDeploy.runProjectTest",
+        "title": "Run Project Test...",
+        "category": "Appletree Minecraft Tools",
+        "icon": "$(beaker)"
+      },
+      {
         "command": "minecraftProjectDeploy.checkEnvironment",
         "title": "Check Environment",
         "category": "Appletree Minecraft Tools",
@@ -172,6 +190,14 @@
           "default": true,
           "scope": "window",
           "description": "Require confirmation before copying a built mod into a deployment target."
+        },
+        "minecraftProjectDeploy.testHistoryLimit": {
+          "type": "integer",
+          "default": 200,
+          "minimum": 10,
+          "maximum": 1000,
+          "scope": "application",
+          "description": "Maximum number of immutable Appletree test runs retained in extension-managed storage."
         }
       }
     },
@@ -223,6 +249,10 @@
         {
           "id": "minecraftProjectDeploy.evidence",
           "name": "Runtime Evidence"
+        },
+        {
+          "id": "minecraftProjectDeploy.testHistory",
+          "name": "Test History"
         }
       ]
     },
@@ -238,6 +268,16 @@
           "command": "minecraftProjectDeploy.refresh",
           "when": "view == minecraftProjectDeploy.project || view == minecraftProjectDeploy.actions || view == minecraftProjectDeploy.evidence",
           "group": "navigation"
+        },
+        {
+          "command": "minecraftProjectDeploy.refreshTestHistory",
+          "when": "view == minecraftProjectDeploy.testHistory",
+          "group": "navigation"
+        },
+        {
+          "command": "minecraftProjectDeploy.exportTestHistory",
+          "when": "view == minecraftProjectDeploy.testHistory",
+          "group": "navigation@2"
         },
         {
           "command": "minecraftProjectDeploy.openProfile",

@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "runId": "20260904T120000000Z-12345678",
+  "projectId": "fixture-project",
+  "workspaceId": "1111111111111111111111111111111111111111111111111111111111111111",
+  "testId": "unit",
+  "state": "passed",
+  "startedAt": "2026-09-04T12:00:00.000Z",
+  "finishedAt": "2026-09-04T12:00:01.000Z",
+  "durationMillis": 1000,
+  "sourceRevision": "0123456789012345678901234567890123456789",
+  "profileSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+  "exitCode": 0,
+  "signal": null,
+  "message": null,
+  "evidence": []
+}

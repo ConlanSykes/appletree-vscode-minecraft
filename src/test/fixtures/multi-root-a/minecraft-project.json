@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "projectId": "fixture-a",
+  "name": "Fixture A",
+  "adapter": "script",
+  "commands": {
+    "mark": {
+      "label": "Mark selected root",
+      "executable": "node",
+      "args": [
+        "-e",
+        "require('node:fs').writeFileSync('.appletree-target', 'fixture-a')"
+      ],
+      "locks": ["workspace-test"]
+    }
+  },
+  "tests": [
+    {
+      "id": "shared-test",
+      "label": "Shared test name",
+      "executable": "node",
+      "args": ["-e", "process.exit(0)"],
+      "locks": ["workspace-test"]
+    }
+  ]
+}

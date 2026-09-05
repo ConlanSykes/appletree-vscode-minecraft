@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "name": "Missing stable identity",
+  "adapter": "script",
+  "commands": {
+    "test": {
+      "label": "Run tests",
+      "executable": "true"
+    }
+  }
+}

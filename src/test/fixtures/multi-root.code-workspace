@@ -1,0 +1,7 @@
+{
+  "folders": [
+    { "path": "multi-root-a" },
+    { "path": "multi-root-b" },
+    { "path": "multi-root-invalid" }
+  ]
+}

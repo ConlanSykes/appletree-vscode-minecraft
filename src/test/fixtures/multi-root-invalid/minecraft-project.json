@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 2,
+  "projectId": "fixture-invalid",
+  "name": "Invalid Future Fixture",
+  "adapter": "script",
+  "commands": {
+    "test": {
+      "label": "Must not load",
+      "executable": "true"
+    }
+  }
+}

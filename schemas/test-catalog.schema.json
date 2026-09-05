@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.appletree.tools/test-catalog/v1/schema.json",
+  "title": "Appletree generated test catalog",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "generatedAt", "projects", "errors"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "generatedAt": { "$ref": "#/$defs/timestamp" },
+    "projects": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/project" }
+    },
+    "errors": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/error" }
+    }
+  },
+  "$defs": {
+    "projectId": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+    },
+    "testId": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{3})?Z$"
+    },
+    "test": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["testId", "label"],
+      "properties": {
+        "testId": { "$ref": "#/$defs/testId" },
+        "label": { "type": "string", "minLength": 1 },
+        "description": { "type": "string" }
+      }
+    },
+    "project": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "projectId",
+        "name",
+        "workspaceId",
+        "workspaceName",
+        "profileSchemaVersion",
+        "profileSha256",
+        "sourceRevision",
+        "tests"
+      ],
+      "properties": {
+        "projectId": { "$ref": "#/$defs/projectId" },
+        "name": { "type": "string", "minLength": 1 },
+        "workspaceId": { "$ref": "#/$defs/sha256" },
+        "workspaceName": { "type": "string", "minLength": 1 },
+        "profileSchemaVersion": { "const": 1 },
+        "profileSha256": { "$ref": "#/$defs/sha256" },
+        "sourceRevision": {
+          "oneOf": [
+            { "type": "string", "minLength": 1, "maxLength": 160 },
+            { "type": "null" }
+          ]
+        },
+        "tests": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/test" }
+        }
+      }
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["workspaceId", "workspaceName", "state", "message"],
+      "properties": {
+        "workspaceId": { "$ref": "#/$defs/sha256" },
+        "workspaceName": { "type": "string", "minLength": 1 },
+        "state": {
+          "type": "string",
+          "enum": ["invalid", "unsupported", "error"]
+        },
+        "message": { "type": "string", "minLength": 1, "maxLength": 16384 }
+      }
+    }
+  }
+}

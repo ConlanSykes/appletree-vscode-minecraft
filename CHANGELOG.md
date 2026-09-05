@@ -1,5 +1,13 @@
 # Change Log
 
+## Unreleased
+
+- Added explicit v1 project identities and published catalog, result-envelope, and history-export schemas with conformance fixtures.
+- Added an Appletree-owned central test catalog and immutable, retention-bounded run history in extension-managed storage.
+- Added the Test History view, stable-ID project-test command, read-only extension API, and portable history export.
+- Added opt-in bounded output evidence with content hashes; arbitrary test output remains unstored by default.
+- Added clean fixture reconstruction and real multi-root catalog, targeting, and Test Explorer persistence coverage.
+
 ## 0.0.10
 
 - Added persistent development-world selection for `${world}` actions.
