@@ -206,9 +206,7 @@ function testNode(test: HistoryTestGroup): TestHistoryNode {
   const latest = runs[0];
   return new TestHistoryNode(
     test.label,
-    latest
-      ? `${latest.result.state} · ${latest.freshness}`
-      : 'not run',
+    latest ? `${latest.result.state} · ${latest.freshness}` : 'not run',
     latest ? stateIcon(latest.result.state) : 'circle-outline',
     runs.map((entry) => runNode(entry))
   );

@@ -3,6 +3,7 @@ import {
   mkdir,
   readFile,
   readdir,
+  realpath,
   rename,
   rm,
   stat,
@@ -13,6 +14,9 @@ import * as path from 'node:path';
 export const appletreeSchemaVersion = 1 as const;
 export const defaultRetainedRuns = 200;
 export const defaultOutputLimitBytes = 256 * 1024;
+export const metadataEvidenceFileLimitBytes = 32 * 1024;
+export const metadataEvidenceTotalLimitBytes = 96 * 1024;
+export const metadataEvidenceFileLimit = 8;
 
 export type TestResultState =
   | 'passed'
@@ -70,6 +74,48 @@ export interface TestEvidenceRecord {
   truncated: boolean;
 }
 
+export interface TestEvidencePayload {
+  name: string;
+  kind: TestEvidenceRecord['kind'];
+  mediaType: string;
+  content: string;
+}
+
+export class EvidenceBudgetError extends Error {}
+
+export function validateTestEvidencePayloads(
+  attachments: readonly TestEvidencePayload[]
+): void {
+  if (attachments.length > metadataEvidenceFileLimit) {
+    throw new EvidenceBudgetError('At most eight bounded metadata attachments are allowed.');
+  }
+  const names = new Set(['result.json', 'output.log']);
+  let attachmentBytes = 0;
+  for (const attachment of attachments) {
+    assertStorageSegment(attachment.name, 'evidence name');
+    if (names.has(attachment.name)) {
+      throw new EvidenceBudgetError(`Duplicate or reserved evidence name: ${attachment.name}`);
+    }
+    names.add(attachment.name);
+    const size = Buffer.byteLength(attachment.content, 'utf8');
+    attachmentBytes += size;
+    if (
+      size > metadataEvidenceFileLimitBytes ||
+      attachmentBytes > metadataEvidenceTotalLimitBytes
+    ) {
+      throw new EvidenceBudgetError('Test metadata evidence exceeds its declared byte limit.');
+    }
+  }
+}
+
+export interface TestMetricRecord {
+  id: string;
+  label: string;
+  value: number;
+  unit: string;
+  trend: 'higher-is-better' | 'lower-is-better' | 'neutral';
+}
+
 export interface TestResultEnvelope {
   schemaVersion: 1;
   runId: string;
@@ -81,11 +127,13 @@ export interface TestResultEnvelope {
   finishedAt: string;
   durationMillis: number;
   sourceRevision: string | null;
+  sourceVersion?: string | null;
   profileSha256: string;
   exitCode: number | null;
   signal: string | null;
   message: string | null;
   evidence: TestEvidenceRecord[];
+  metrics?: TestMetricRecord[];
 }
 
 export type TestResultDraft = Omit<TestResultEnvelope, 'evidence'>;
@@ -258,12 +306,14 @@ export class CentralTestStore {
   async recordResult(
     draft: TestResultDraft,
     output: string = '',
-    outputWasTruncated: boolean = false
+    outputWasTruncated: boolean = false,
+    attachments: readonly TestEvidencePayload[] = []
   ): Promise<TestResultEnvelope> {
     assertStorageSegment(draft.projectId, 'projectId');
     assertStorageSegment(draft.workspaceId, 'workspaceId');
     assertStorageSegment(draft.testId, 'testId');
     assertStorageSegment(draft.runId, 'runId');
+    validateTestEvidencePayloads(attachments);
 
     const parent = path.join(
       this.runsPath,
@@ -289,7 +339,10 @@ export class CentralTestStore {
 
     try {
       const evidence: TestEvidenceRecord[] = [];
-      const outputBytes = boundedTail(Buffer.from(output, 'utf8'), this.outputLimitBytes);
+      const outputBytes = boundedTail(
+        Buffer.from(output, 'utf8'),
+        this.outputLimitBytes
+      );
       if (outputBytes.value.byteLength > 0) {
         const outputName = 'output.log';
         await writeFile(
@@ -304,6 +357,22 @@ export class CentralTestStore {
           sha256: sha256Bytes(outputBytes.value),
           byteLength: outputBytes.value.byteLength,
           truncated: outputWasTruncated || outputBytes.truncated,
+        });
+      }
+      for (const attachment of attachments) {
+        const bytes = Buffer.from(attachment.content, 'utf8');
+        await writeFile(
+          path.join(temporaryDirectory, attachment.name),
+          bytes,
+          { flag: 'wx' }
+        );
+        evidence.push({
+          kind: attachment.kind,
+          relativePath: attachment.name,
+          mediaType: attachment.mediaType,
+          sha256: sha256Bytes(bytes),
+          byteLength: bytes.byteLength,
+          truncated: false,
         });
       }
       const result = this.validators.result({ ...draft, evidence });
@@ -326,6 +395,68 @@ export class CentralTestStore {
       await rm(temporaryDirectory, { recursive: true, force: true });
       throw error;
     }
+  }
+
+  async readEvidence(
+    result: TestResultEnvelope,
+    relativePath: string
+  ): Promise<{ record: TestEvidenceRecord; bytes: Uint8Array }> {
+    const validated = this.validators.result(result);
+    for (const [label, value] of Object.entries({
+      projectId: validated.projectId,
+      workspaceId: validated.workspaceId,
+      testId: validated.testId,
+      runId: validated.runId,
+    })) {
+      assertStorageSegment(value, label);
+    }
+    if (
+      path.isAbsolute(relativePath) ||
+      relativePath.split(/[/\\]/u).some((part) => !part || part === '.' || part === '..')
+    ) {
+      throw new Error('Evidence must be a declared run-relative file.');
+    }
+    const runsRoot = await realpath(this.runsPath);
+    const runDirectory = await realpath(path.join(
+      this.runsPath, validated.projectId, validated.workspaceId,
+      validated.testId, validated.runId
+    ));
+    if (!runDirectory.startsWith(`${runsRoot}${path.sep}`)) {
+      throw new Error('Evidence run resolves outside the owned history store.');
+    }
+    const stored = this.validators.result(
+      JSON.parse(await readFile(path.join(runDirectory, 'result.json'), 'utf8'))
+    );
+    if (
+      stored.runId !== validated.runId ||
+      stored.projectId !== validated.projectId ||
+      stored.workspaceId !== validated.workspaceId ||
+      stored.testId !== validated.testId ||
+      stored.profileSha256 !== validated.profileSha256
+    ) {
+      throw new Error('Stored evidence identity does not match the selected run.');
+    }
+    const record = stored.evidence.find((entry) => entry.relativePath === relativePath);
+    if (!record) {
+      throw new Error('The selected file is not declared by this run.');
+    }
+    const evidencePath = await realpath(path.join(runDirectory, relativePath));
+    if (!evidencePath.startsWith(`${runDirectory}${path.sep}`)) {
+      throw new Error('Evidence resolves outside its owning run.');
+    }
+    const info = await stat(evidencePath);
+    if (
+      !info.isFile() ||
+      info.size !== record.byteLength ||
+      info.size > Math.max(this.outputLimitBytes, 32768)
+    ) {
+      throw new Error('Evidence size or type does not match its bounded record.');
+    }
+    const bytes = await readFile(evidencePath);
+    if (bytes.byteLength !== record.byteLength || sha256Bytes(bytes) !== record.sha256) {
+      throw new Error('Evidence content hash does not match its immutable record.');
+    }
+    return { record, bytes };
   }
 
   async queryHistory(
@@ -543,9 +674,14 @@ function matchesFilter(
   );
 }
 
-function compareHistoryRuns(left: TestHistoryRun, right: TestHistoryRun): number {
+function compareHistoryRuns(
+  left: TestHistoryRun,
+  right: TestHistoryRun
+): number {
   if (!left.valid) {
-    return right.valid ? 1 : left.relativePath.localeCompare(right.relativePath);
+    return right.valid
+      ? 1
+      : left.relativePath.localeCompare(right.relativePath);
   }
   if (!right.valid) {
     return -1;

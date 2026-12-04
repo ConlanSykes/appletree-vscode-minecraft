@@ -9,9 +9,26 @@
   "finishedAt": "2026-09-04T12:00:01.000Z",
   "durationMillis": 1000,
   "sourceRevision": "0123456789012345678901234567890123456789",
+  "sourceVersion": "1.4.0",
   "profileSha256": "2222222222222222222222222222222222222222222222222222222222222222",
   "exitCode": 0,
   "signal": null,
   "message": null,
+  "metrics": [
+    {
+      "id": "fps.average",
+      "label": "Average FPS",
+      "value": 59.8,
+      "unit": "fps",
+      "trend": "higher-is-better"
+    },
+    {
+      "id": "fps.median",
+      "label": "Median FPS",
+      "value": 60.2,
+      "unit": "fps",
+      "trend": "higher-is-better"
+    }
+  ],
   "evidence": []
 }

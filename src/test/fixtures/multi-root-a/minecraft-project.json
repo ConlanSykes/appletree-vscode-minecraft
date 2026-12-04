@@ -21,6 +21,43 @@
       "executable": "node",
       "args": ["-e", "process.exit(0)"],
       "locks": ["workspace-test"]
+    },
+    {
+      "id": "automatic-ok",
+      "label": "Automatic workflow fixture",
+      "storeOutput": true,
+      "executable": "node",
+      "args": ["-e", "console.log('automatic fixture'); process.exit(0)"],
+      "locks": ["workspace-test"]
+    },
+    {
+      "id": "automatic-fail",
+      "label": "Intentional workflow failure",
+      "executable": "node",
+      "args": ["-e", "process.exit(7)"],
+      "locks": ["workspace-test"]
+    },
+    {
+      "id": "must-not-run",
+      "label": "Unreachable workflow step",
+      "executable": "node",
+      "args": ["-e", "process.exit(23)"],
+      "locks": ["workspace-test"]
+    },
+    {
+      "id": "blocked-runtime",
+      "label": "Blocked guided fixture",
+      "executable": "node",
+      "args": ["-e", "process.exit(29)"],
+      "longRunning": true,
+      "locks": ["workspace-test"]
+    },
+    {
+      "id": "source-drift",
+      "label": "Intentional source mutation fixture",
+      "executable": "node",
+      "args": ["-e", "require('node:fs').writeFileSync('source-drift-fixture-' + process.env.APPLETREE_RUN_ID + '.js', 'export const fixture = 1;', {flag: 'wx'}); process.exit(0)"],
+      "locks": ["workspace-test"]
     }
   ]
 }

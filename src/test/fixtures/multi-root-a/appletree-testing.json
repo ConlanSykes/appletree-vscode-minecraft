@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "projectId": "fixture-a",
+  "tests": {
+    "shared-test": {
+      "category": "Fixture checks",
+      "mode": "automated"
+    },
+    "automatic-ok": {
+      "category": "Fixture checks",
+      "mode": "automated"
+    },
+    "automatic-fail": {
+      "category": "Failure fixtures",
+      "mode": "automated",
+      "includeInRunAll": false
+    },
+    "must-not-run": {
+      "category": "Failure fixtures",
+      "mode": "automated",
+      "includeInRunAll": false
+    },
+    "blocked-runtime": {
+      "category": "Guided fixtures",
+      "mode": "guided",
+      "instructions": ["This fixture must never launch."],
+      "expectedResult": "A blocked receipt with no process exit code.",
+      "blockedReason": "Runtime observation prerequisites are deliberately unavailable."
+    },
+    "source-drift": {
+      "category": "Source identity fixtures",
+      "mode": "automated",
+      "includeInRunAll": false
+    }
+  },
+  "workflows": [
+    {
+      "id": "stop-on-failure",
+      "label": "Intentional stop-on-failure fixture",
+      "mode": "automated",
+      "testIds": ["automatic-ok", "automatic-fail", "must-not-run"]
+    },
+    {
+      "id": "source-drift-final",
+      "label": "Final-step source drift fixture",
+      "mode": "automated",
+      "testIds": ["automatic-ok", "source-drift"]
+    }
+  ]
+}

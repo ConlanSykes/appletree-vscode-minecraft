@@ -55,6 +55,12 @@
         { "type": "null" }
       ]
     },
+    "sourceVersion": {
+      "oneOf": [
+        { "type": "string", "minLength": 1, "maxLength": 160 },
+        { "type": "null" }
+      ]
+    },
     "profileSha256": { "$ref": "#/$defs/sha256" },
     "exitCode": {
       "oneOf": [{ "type": "integer" }, { "type": "null" }]
@@ -66,14 +72,16 @@
       ]
     },
     "message": {
-      "oneOf": [
-        { "type": "string", "maxLength": 16384 },
-        { "type": "null" }
-      ]
+      "oneOf": [{ "type": "string", "maxLength": 16384 }, { "type": "null" }]
     },
     "evidence": {
       "type": "array",
       "items": { "$ref": "#/$defs/evidence" },
+      "maxItems": 64
+    },
+    "metrics": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/metric" },
       "maxItems": 64
     }
   },
@@ -93,6 +101,32 @@
     "timestamp": {
       "type": "string",
       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{3})?Z$"
+    },
+    "metric": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label", "value", "unit", "trend"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9.-]{0,63}$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "value": { "type": "number" },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "trend": {
+          "type": "string",
+          "enum": ["higher-is-better", "lower-is-better", "neutral"]
+        }
+      }
     },
     "evidence": {
       "type": "object",

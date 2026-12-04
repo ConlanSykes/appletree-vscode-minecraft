@@ -4,7 +4,13 @@
   "title": "Appletree read-only test history export",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "generatedAt", "catalog", "catalogError", "runs"],
+  "required": [
+    "schemaVersion",
+    "generatedAt",
+    "catalog",
+    "catalogError",
+    "runs"
+  ],
   "properties": {
     "schemaVersion": { "const": 1 },
     "generatedAt": {
@@ -13,15 +19,14 @@
     },
     "catalog": {
       "oneOf": [
-        { "$ref": "https://schemas.appletree.tools/test-catalog/v1/schema.json" },
+        {
+          "$ref": "https://schemas.appletree.tools/test-catalog/v1/schema.json"
+        },
         { "type": "null" }
       ]
     },
     "catalogError": {
-      "oneOf": [
-        { "type": "string", "minLength": 1 },
-        { "type": "null" }
-      ]
+      "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "null" }]
     },
     "runs": {
       "type": "array",

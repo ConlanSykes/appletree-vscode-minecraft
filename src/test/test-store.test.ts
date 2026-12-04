@@ -73,9 +73,7 @@ function validators() {
   };
 }
 
-function result(
-  overrides: Partial<TestResultDraft> = {}
-): TestResultDraft {
+function result(overrides: Partial<TestResultDraft> = {}): TestResultDraft {
   return {
     schemaVersion: appletreeSchemaVersion,
     runId: createTestRunId(
@@ -123,9 +121,7 @@ suite('Appletree v1 central test store', () => {
     const invalidCatalog = loadJson('fixtures/test-catalog-v1.invalid.json');
     const validResult = loadJson('fixtures/test-result-v1.valid.json');
     const invalidResult = loadJson('fixtures/test-result-v1.invalid.json');
-    const validHistory = loadJson(
-      'fixtures/test-history-export-v1.valid.json'
-    );
+    const validHistory = loadJson('fixtures/test-history-export-v1.valid.json');
     const invalidHistory = loadJson(
       'fixtures/test-history-export-v1.invalid.json'
     );
@@ -138,6 +134,10 @@ suite('Appletree v1 central test store', () => {
     assert.throws(() => validateResult(invalidResult));
     assert.doesNotThrow(() => validateHistory(validHistory));
     assert.throws(() => validateHistory(invalidHistory));
+    assert.deepEqual(
+      validateResult(validResult).metrics?.map((metric) => metric.id),
+      ['fps.average', 'fps.median']
+    );
   });
 
   test('builds a deterministic catalog with isolated multi-root instances', () => {
@@ -173,10 +173,7 @@ suite('Appletree v1 central test store', () => {
     );
     assert.throws(
       () =>
-        createTestCatalog([
-          catalog.projects[0]!,
-          { ...catalog.projects[0]! },
-        ]),
+        createTestCatalog([catalog.projects[0]!, { ...catalog.projects[0]! }]),
       /duplicate project instance/u
     );
   });
@@ -279,14 +276,8 @@ suite('Appletree v1 central test store', () => {
     const destination = path.join(storeRoot, 'history-export.json');
     const history = await store.exportHistory(destination);
     assert.equal(history.runs.length, 3);
-    assert.equal(
-      history.runs.filter((entry) => entry.valid).length,
-      2
-    );
-    assert.equal(
-      history.runs.filter((entry) => !entry.valid).length,
-      1
-    );
+    assert.equal(history.runs.filter((entry) => entry.valid).length, 2);
+    assert.equal(history.runs.filter((entry) => !entry.valid).length, 1);
     const exported = JSON.parse(await readFile(destination, 'utf8')) as {
       schemaVersion: number;
     };
@@ -320,10 +311,7 @@ suite('Appletree v1 central test store', () => {
   });
 
   test('serializes concurrent retention and removes abandoned catalog writes', async () => {
-    const temporaryCatalog = path.join(
-      storeRoot,
-      'catalog.json.abandoned.tmp'
-    );
+    const temporaryCatalog = path.join(storeRoot, 'catalog.json.abandoned.tmp');
     const pendingRun = path.join(
       storeRoot,
       'runs',
@@ -337,7 +325,10 @@ suite('Appletree v1 central test store', () => {
     await writeFile(path.join(pendingRun, 'output.log'), 'partial');
     const store = new CentralTestStore(storeRoot, validators(), 3);
     await store.initialize();
-    assert.equal((await readdir(storeRoot)).includes(path.basename(temporaryCatalog)), false);
+    assert.equal(
+      (await readdir(storeRoot)).includes(path.basename(temporaryCatalog)),
+      false
+    );
     await assert.rejects(readFile(path.join(pendingRun, 'output.log')), {
       code: 'ENOENT',
     });
@@ -355,9 +346,6 @@ suite('Appletree v1 central test store', () => {
     );
 
     const history = await store.queryHistory();
-    assert.equal(
-      history.runs.filter((entry) => entry.valid).length,
-      3
-    );
+    assert.equal(history.runs.filter((entry) => entry.valid).length, 3);
   });
 });

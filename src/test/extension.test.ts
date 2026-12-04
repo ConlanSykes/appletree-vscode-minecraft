@@ -96,6 +96,68 @@ suite('Extension Test Suite', () => {
     );
   });
 
+  test('host client ownership excludes cross-project launches and builds', () => {
+    const locks = new OperationLocks();
+    const release = locks.acquire('file:///a', 'Project A', 'Visible run', [
+      'workspace-build',
+      'minecraft-client',
+    ]);
+    assert.throws(
+      () => locks.acquire('file:///b', 'Project B', 'Second game', ['minecraft-client']),
+      /Visible run in Project A/
+    );
+    assert.throws(
+      () => locks.acquire('file:///b', 'Project B', 'Build', ['workspace-build']),
+      /minecraft-client/
+    );
+    release();
+    const releaseBuild = locks.acquire('file:///b', 'Project B', 'Build', ['workspace-build']);
+    assert.throws(
+      () => locks.acquire('file:///a', 'Project A', 'Game', ['workspace-build', 'minecraft-client']),
+      /Build in Project B/
+    );
+    releaseBuild();
+    assert.doesNotThrow(() =>
+      locks.acquire('file:///a', 'Project A', 'Game', ['workspace-build', 'minecraft-client'])()
+    );
+  });
+
+  test('a released lease cannot delete a later owner with the same label', () => {
+    const locks = new OperationLocks();
+    const releaseFirst = locks.acquire('file:///a', 'A', 'Build', ['workspace-build']);
+    releaseFirst();
+    const releaseSecond = locks.acquire('file:///a', 'A', 'Build', ['workspace-build']);
+    releaseFirst();
+    assert.throws(
+      () => locks.acquire('file:///a', 'A', 'Another build', ['workspace-build']),
+      /blocked/
+    );
+    releaseSecond();
+  });
+
+  test('rejects duplicate primary test identities before catalog generation', () => {
+    const validate = createProfileValidator(
+      JSON.parse(fs.readFileSync(
+        path.join(__dirname, '../../schemas/minecraft-project.schema.json'),
+        'utf8'
+      )) as object
+    );
+    assert.throws(
+      () => validate({
+        schemaVersion: 1,
+        projectId: 'duplicate-test-fixture',
+        name: 'Duplicate test fixture',
+        adapter: 'script',
+        commands: { test: { label: 'Test', executable: 'true' } },
+        tests: [
+          { id: 'same', label: 'First', executable: 'true' },
+          { id: 'same', label: 'Second', executable: 'true' },
+        ],
+      }),
+      /duplicate test id/
+    );
+  });
+
   test('accepts standard world and visual comparison workflows', () => {
     const schema = JSON.parse(
       fs.readFileSync(
@@ -220,7 +282,10 @@ suite('Extension Test Suite', () => {
       ['fixture-a', 'fixture-b']
     );
     assert.equal(history.catalog?.errors.length, 1);
-    assert.equal(history.catalog?.errors[0]?.workspaceName, 'multi-root-invalid');
+    assert.equal(
+      history.catalog?.errors[0]?.workspaceName,
+      'multi-root-invalid'
+    );
     assert.equal(history.catalog?.errors[0]?.state, 'invalid');
 
     const firstMarker = path.join(first.uri.fsPath, '.appletree-target');
@@ -266,30 +331,158 @@ suite('Extension Test Suite', () => {
       .map((entry) => (entry.valid ? entry : undefined))
       .filter((entry) => entry !== undefined);
     assert.equal(results.length, 2);
-    assert.deepEqual(
-      results.map((entry) => entry.result.projectId).sort(),
-      ['fixture-a', 'fixture-b']
-    );
+    assert.deepEqual(results.map((entry) => entry.result.projectId).sort(), [
+      'fixture-a',
+      'fixture-b',
+    ]);
     for (const entry of results) {
-      assert.ok(
-        entry.freshness === 'current' || entry.freshness === 'unknown'
-      );
+      assert.ok(entry.freshness === 'current' || entry.freshness === 'unknown');
       assert.equal(entry.result.state, 'passed');
       assert.equal(entry.result.testId, 'shared-test');
-      const expectedEvidence =
-        entry.result.projectId === 'fixture-b' ? 1 : 0;
+      const expectedEvidence = entry.result.projectId === 'fixture-b' ? 3 : 1;
       assert.equal(entry.result.evidence.length, expectedEvidence);
       if (entry.result.evidence[0]) {
         assert.match(entry.result.evidence[0].sha256, /^[a-f0-9]{64}$/u);
       }
     }
   });
+
+  test('automated command excludes guided and explicit-only lanes end to end', async function () {
+    this.timeout(30_000);
+    const api = await fixtureApi();
+    const initial = await waitForCatalog(api, 2);
+    const project = initial.catalog!.projects.find((entry) => entry.projectId === 'fixture-a');
+    assert.ok(project);
+    const before = new Set(initial.runs.flatMap((entry) => entry.valid ? [entry.result.runId] : []));
+    await vscode.commands.executeCommand(
+      'minecraftProjectDeploy.runAutomatedTests',
+      project.projectId,
+      project.workspaceId
+    );
+    const created = (await api.queryTestHistory()).runs.flatMap((entry) =>
+      entry.valid && !before.has(entry.result.runId) ? [entry.result] : []
+    );
+    assert.deepEqual(created.map((entry) => entry.testId).sort(), ['automatic-ok', 'shared-test']);
+    assert.ok(created.every((entry) => entry.state === 'passed'));
+  });
+
+  test('declared workflow stops at the first failed step and persists its summary', async function () {
+    this.timeout(30_000);
+    const api = await fixtureApi();
+    const initial = await waitForCatalog(api, 2);
+    const project = initial.catalog!.projects.find((entry) => entry.projectId === 'fixture-a');
+    assert.ok(project);
+    const before = new Set(initial.runs.flatMap((entry) => entry.valid ? [entry.result.runId] : []));
+    await vscode.commands.executeCommand(
+      'minecraftProjectDeploy.runTestingWorkflow',
+      project.projectId,
+      project.workspaceId,
+      'stop-on-failure'
+    );
+    const created = (await api.queryTestHistory()).runs.flatMap((entry) =>
+      entry.valid && !before.has(entry.result.runId) ? [entry.result] : []
+    );
+    assert.deepEqual(created.map((entry) => entry.testId).sort(), [
+      'automatic-fail', 'automatic-ok', 'workflow-stop-on-failure',
+    ]);
+    const summary = created.find((entry) => entry.testId === 'workflow-stop-on-failure');
+    assert.ok(summary);
+    assert.equal(summary.state, 'failed');
+    assert.equal(summary.exitCode, null);
+    assert.ok(summary.evidence.some((entry) => entry.relativePath === 'workflow.json'));
+  });
+
+  test('explicit selection cannot bypass a blocked runtime declaration', async function () {
+    this.timeout(30_000);
+    const api = await fixtureApi();
+    const initial = await waitForCatalog(api, 2);
+    const project = initial.catalog!.projects.find((entry) => entry.projectId === 'fixture-a');
+    assert.ok(project);
+    const before = new Set(initial.runs.flatMap((entry) => entry.valid ? [entry.result.runId] : []));
+    await vscode.commands.executeCommand(
+      'minecraftProjectDeploy.runProjectTest',
+      project.projectId,
+      project.workspaceId,
+      'blocked-runtime'
+    );
+    const created = (await api.queryTestHistory()).runs.flatMap((entry) =>
+      entry.valid && !before.has(entry.result.runId) ? [entry.result] : []
+    );
+    assert.equal(created.length, 1);
+    assert.equal(created[0].state, 'blocked');
+    assert.equal(created[0].exitCode, null);
+    assert.match(created[0].message ?? '', /prerequisites/);
+    const commands = await vscode.commands.getCommands(true);
+    assert.ok(commands.includes('minecraftProjectDeploy.openTestingHub'));
+    assert.ok(commands.includes('minecraftProjectDeploy.cancelTesting'));
+  });
+
+  test('source mutation withholds individual and final-workflow passes in the real provider', async function () {
+    this.timeout(45_000);
+    const api = await fixtureApi();
+    const initial = await waitForCatalog(api, 2);
+    const project = initial.catalog!.projects.find((entry) => entry.projectId === 'fixture-a');
+    const folder = vscode.workspace.workspaceFolders?.find((entry) => entry.name === 'multi-root-a');
+    assert.ok(project);
+    assert.ok(folder);
+    const markers = new Set<string>();
+    try {
+      let before = new Set(initial.runs.flatMap((entry) => entry.valid ? [entry.result.runId] : []));
+      await vscode.commands.executeCommand(
+        'minecraftProjectDeploy.runProjectTest',
+        project.projectId, project.workspaceId, 'source-drift'
+      );
+      let history = await api.queryTestHistory();
+      const individual = history.runs.flatMap((entry) =>
+        entry.valid && !before.has(entry.result.runId) ? [entry.result] : []
+      );
+      assert.equal(individual.length, 1);
+      const individualMarker = path.join(
+        folder.uri.fsPath, `source-drift-fixture-${individual[0].runId}.js`
+      );
+      markers.add(individualMarker);
+      assert.equal(individual[0].exitCode, 0);
+      assert.equal(individual[0].state, 'inconclusive');
+      assert.ok(individual[0].evidence.some((entry) => entry.relativePath === 'source-identity.json'));
+      fs.rmSync(individualMarker, { force: true });
+      markers.delete(individualMarker);
+      before = new Set(history.runs.flatMap((entry) => entry.valid ? [entry.result.runId] : []));
+      await vscode.commands.executeCommand(
+        'minecraftProjectDeploy.runTestingWorkflow',
+        project.projectId, project.workspaceId, 'source-drift-final'
+      );
+      history = await api.queryTestHistory();
+      const created = history.runs.flatMap((entry) =>
+        entry.valid && !before.has(entry.result.runId) ? [entry.result] : []
+      );
+      const finalStep = created.find((entry) => entry.testId === 'source-drift');
+      const workflow = created.find((entry) => entry.testId === 'workflow-source-drift-final');
+      assert.ok(finalStep);
+      assert.ok(workflow);
+      markers.add(path.join(
+        folder.uri.fsPath, `source-drift-fixture-${finalStep.runId}.js`
+      ));
+      assert.equal(finalStep.exitCode, 0);
+      assert.equal(finalStep.state, 'inconclusive');
+      assert.equal(workflow.state, 'inconclusive');
+      assert.doesNotMatch(workflow.message ?? '', /^Every declared step completed/);
+    } finally {
+      for (const marker of markers) {
+        fs.rmSync(marker, { force: true });
+      }
+    }
+  });
 });
 
-async function waitForCatalog(
-  api: AppletreeApiV1,
-  projectCount: number
-) {
+async function fixtureApi(): Promise<AppletreeApiV1> {
+  const extension = vscode.extensions.getExtension<AppletreeApiV1>(
+    'local-prototype.appletree-minecraft-tools'
+  );
+  assert.ok(extension);
+  return extension.activate();
+}
+
+async function waitForCatalog(api: AppletreeApiV1, projectCount: number) {
   for (let attempt = 0; attempt < 50; attempt += 1) {
     const history = await api.queryTestHistory();
     if (history.catalog?.projects.length === projectCount) {
@@ -318,7 +511,9 @@ function waitForTask(
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       subscription.dispose();
-      reject(new Error(`Timed out waiting for ${operation} in ${projectFolder}.`));
+      reject(
+        new Error(`Timed out waiting for ${operation} in ${projectFolder}.`)
+      );
     }, 10_000);
     const subscription = vscode.tasks.onDidEndTaskProcess((event) => {
       if (

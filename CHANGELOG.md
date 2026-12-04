@@ -1,12 +1,20 @@
 # Change Log
 
-## Unreleased
+## 0.0.11 (local build)
 
+- Added persistent, local Testing Hub search with match counts, empty-group hiding, and Clear/Escape reset. Filtering is display-only: Run Automated still runs all eligible entries in the project, including hidden entries, without changing workflow steps or approvals.
+- Added a central Testing Hub and project-owned `appletree-testing.json` recipes without changing the v1 project/result/store protocols.
+- Separated automated Run All, explicit evidence analysis, and approved guided game tests; exit zero alone no longer qualifies a guided test.
+- Added typed inputs, fixed workflow world selection, first-nonpass stopping, owned cancellation/timeouts, and host-wide client/build exclusion.
+- Added immutable, bounded, hash-checked invocation, human-qualification, and ordered workflow evidence with exact-run inspection.
+- Added real extension-host coverage for automated exclusion, stopped workflows, and blocked runtime entry.
 - Added explicit v1 project identities and published catalog, result-envelope, and history-export schemas with conformance fixtures.
 - Added an Appletree-owned central test catalog and immutable, retention-bounded run history in extension-managed storage.
 - Added the Test History view, stable-ID project-test command, read-only extension API, and portable history export.
 - Added opt-in bounded output evidence with content hashes; arbitrary test output remains unstored by default.
 - Added clean fixture reconstruction and real multi-root catalog, targeting, and Test Explorer persistence coverage.
+- Added strict scalar metrics on immutable test results for revision-bound performance history.
+- Added a responsive performance dashboard with FPS version trends and recent test outcomes.
 
 ## 0.0.10
 

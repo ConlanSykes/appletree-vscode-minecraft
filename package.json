@@ -2,7 +2,7 @@
   "name": "appletree-minecraft-tools",
   "displayName": "Appletree Minecraft Tools",
   "description": "Build, validate, launch, and deploy profile-driven Minecraft projects from VS Code.",
-  "version": "0.0.10",
+  "version": "0.0.11",
   "publisher": "local-prototype",
   "icon": "media/appletree-icon.png",
   "license": "MIT",
@@ -44,6 +44,30 @@
   "contributes": {
     "commands": [
       {
+        "command": "minecraftProjectDeploy.openTestingHub",
+        "title": "Open Testing Hub",
+        "category": "Appletree Minecraft Tools",
+        "icon": "$(beaker)"
+      },
+      {
+        "command": "minecraftProjectDeploy.runAutomatedTests",
+        "title": "Run Automated Checks",
+        "category": "Appletree Minecraft Tools",
+        "icon": "$(run-all)"
+      },
+      {
+        "command": "minecraftProjectDeploy.runTestingWorkflow",
+        "title": "Run Declared Testing Workflow...",
+        "category": "Appletree Minecraft Tools",
+        "icon": "$(list-ordered)"
+      },
+      {
+        "command": "minecraftProjectDeploy.cancelTesting",
+        "title": "Cancel Owned Test or Workflow",
+        "category": "Appletree Minecraft Tools",
+        "icon": "$(debug-stop)"
+      },
+      {
         "command": "minecraftProjectDeploy.refresh",
         "title": "Refresh Project",
         "category": "Appletree Minecraft Tools",
@@ -54,6 +78,12 @@
         "title": "Refresh Test History",
         "category": "Appletree Minecraft Tools",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "minecraftProjectDeploy.openPerformanceDashboard",
+        "title": "Open Performance Dashboard",
+        "category": "Appletree Minecraft Tools",
+        "icon": "$(dashboard)"
       },
       {
         "command": "minecraftProjectDeploy.exportTestHistory",
@@ -205,6 +235,10 @@
       {
         "fileMatch": "minecraft-project.json",
         "url": "./schemas/minecraft-project.schema.json"
+      },
+      {
+        "fileMatch": "appletree-testing.json",
+        "url": "./schemas/testing-workflow.schema.json"
       }
     ],
     "taskDefinitions": [
@@ -265,6 +299,11 @@
     "menus": {
       "view/title": [
         {
+          "command": "minecraftProjectDeploy.openTestingHub",
+          "when": "view == minecraftProjectDeploy.project || view == minecraftProjectDeploy.actions || view == minecraftProjectDeploy.testHistory",
+          "group": "navigation@0"
+        },
+        {
           "command": "minecraftProjectDeploy.refresh",
           "when": "view == minecraftProjectDeploy.project || view == minecraftProjectDeploy.actions || view == minecraftProjectDeploy.evidence",
           "group": "navigation"
@@ -278,6 +317,11 @@
           "command": "minecraftProjectDeploy.exportTestHistory",
           "when": "view == minecraftProjectDeploy.testHistory",
           "group": "navigation@2"
+        },
+        {
+          "command": "minecraftProjectDeploy.openPerformanceDashboard",
+          "when": "view == minecraftProjectDeploy.testHistory",
+          "group": "navigation@3"
         },
         {
           "command": "minecraftProjectDeploy.openProfile",
